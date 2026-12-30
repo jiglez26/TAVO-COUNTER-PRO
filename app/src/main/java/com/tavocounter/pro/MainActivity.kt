@@ -22,7 +22,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val refreshTask = object : Runnable {
         override fun run() {
-            if (::countView.isInitialized) updateCount()
+            if (::countView.isInitialized) { updateCount(); updateStatus() }
             handler.postDelayed(this, 500)
         }
     }
@@ -137,6 +137,11 @@ class MainActivity : Activity() {
 
     private fun updateCount() {
         countView.text = prefs.getInt("count", 0).toString()
+    }
+
+    private fun updateStatus() {
+        val value = prefs.getString("status", null)
+        if (!value.isNullOrBlank()) statusView.text = value.uppercase()
     }
 
     override fun onResume() {
