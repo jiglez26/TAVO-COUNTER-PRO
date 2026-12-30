@@ -13,6 +13,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.content.pm.ServiceInfo
 import android.os.Bundle
+import android.os.Handler
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,7 +28,7 @@ class TavoListeningService : Service(), RecognitionListener {
 
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
-    private var lastCountedUtterance = ""
+    private var countedThisUtterance = false
     private val prefs by lazy { getSharedPreferences("tavo_counter", MODE_PRIVATE) }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -41,11 +42,15 @@ class TavoListeningService : Service(), RecognitionListener {
     private fun startListening() {
         if (listening) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            createChannel()
+            getSystemService(NotificationManager::class.java).notify(
+                NOTIFICATION_ID, buildNotification("No hay servicio de reconocimiento de voz disponible")
+            )
             stopSelf()
             return
         }
         createChannel()
-        val notification = buildNotification("Escucha activa")
+        val notification = buildNotification("Iniciando reconocimiento de voz")
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else startForeground(NOTIFICATION_ID, notification)
@@ -57,23 +62,34 @@ class TavoListeningService : Service(), RecognitionListener {
         if (!listening) return
         try {
             recognizer?.destroy()
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this).also { it.setRecognitionListener(this) }
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this).also {
+                it.setRecognitionListener(this)
+            }
+            val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-MX")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             }
-            recognizer?.startListening(intent)
+            recognizer?.startListening(speechIntent)
         } catch (_: Exception) {
+            updateNotification("No se pudo iniciar el reconocimiento; reintentando")
             scheduleRestart()
         }
     }
 
     private fun scheduleRestart() {
         if (!listening) return
-        android.os.Handler(mainLooper).postDelayed({ if (listening) beginRecognition() }, 900)
+        Handler(mainLooper).postDelayed({
+            if (listening) beginRecognition()
+        }, 1200)
+    }
+
+    override fun onReadyForSpeech(params: Bundle?) {
+        countedThisUtterance = false
+        updateNotification("Escuchando · Español (México)")
     }
 
     override fun onResults(results: Bundle?) {
@@ -86,30 +102,34 @@ class TavoListeningService : Service(), RecognitionListener {
     }
 
     private fun process(matches: ArrayList<String>?) {
+        if (countedThisUtterance) return
         val text = matches?.firstOrNull()?.lowercase(Locale.ROOT) ?: return
         val normalized = text.replace(Regex("[^\\p{L}\\s]"), " ")
-        val found = Regex("\\btavo\\b").containsMatchIn(normalized)
-        if (!found) {
-            if (text.isNotBlank()) lastCountedUtterance = ""
-            return
-        }
-        if (text == lastCountedUtterance) return
-        lastCountedUtterance = text
+        if (!Regex("\\btavo\\b").containsMatchIn(normalized)) return
+
+        countedThisUtterance = true
         val count = prefs.getInt("count", 0) + 1
         val stamp = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())
         val oldHistory = prefs.getString("history", "") ?: ""
-        prefs.edit().putInt("count", count).putString("history", "$stamp — Tavo\n$oldHistory").apply()
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification("Tavo detectado · Total: $count"))
+        prefs.edit().putInt("count", count).putString("history", "$stamp — Tavo\\n$oldHistory").apply()
+        updateNotification("¡Tavo detectado! Total: $count")
     }
 
-    override fun onError(error: Int) { scheduleRestart() }
-    override fun onReadyForSpeech(params: Bundle?) {}
+    override fun onError(error: Int) {
+        updateNotification("Error de reconocimiento ($error); reintentando")
+        scheduleRestart()
+    }
+
     override fun onBeginningOfSpeech() {}
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}
     override fun onEndOfSpeech() {}
     override fun onEvent(eventType: Int, params: Bundle?) {}
+
+    private fun updateNotification(message: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification(message))
+    }
 
     private fun stopListening() {
         listening = false
