@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.graphics.Color
 import android.view.Gravity
 import android.widget.Button
@@ -17,6 +19,13 @@ class MainActivity : Activity() {
     private lateinit var countView: TextView
     private lateinit var statusView: TextView
     private val prefs by lazy { getSharedPreferences("tavo_counter", MODE_PRIVATE) }
+    private val handler = Handler(Looper.getMainLooper())
+    private val refreshTask = object : Runnable {
+        override fun run() {
+            if (::countView.isInitialized) updateCount()
+            handler.postDelayed(this, 500)
+        }
+    }
     private val requestCode = 41
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,8 +78,13 @@ class MainActivity : Activity() {
         val start = makeButton("INICIAR ESCUCHA") {
             if (hasAudioPermission()) {
                 val i = Intent(this, TavoListeningService::class.java).setAction(TavoListeningService.ACTION_START)
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-                statusView.text = "ESCUCHA ACTIVA · SERVICIO EN PRIMER PLANO"
+                try {
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                    statusView.text = "INICIANDO MICRÓFONO…"
+                } catch (e: Exception) {
+                    statusView.text = "NO SE PUDO INICIAR: " + e.javaClass.simpleName
+                    Toast.makeText(this, "No se pudo iniciar el servicio. Revisa permisos.", Toast.LENGTH_LONG).show()
+                }
             } else requestNeededPermissions()
         }
         val stop = makeButton("PAUSAR") {
@@ -127,6 +141,12 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::countView.isInitialized) updateCount()
+        handler.removeCallbacks(refreshTask)
+        handler.post(refreshTask)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(refreshTask)
+        super.onPause()
     }
 }
